@@ -1,0 +1,118 @@
+name: Hlidani rezervaci Matylda
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_notification:
+        description: Poslat zkušební upozornění
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: matylda-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Zkontrolovat rezervace a případně upozornit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TEST_NOTIFICATION: ${{ inputs.test_notification }}
+        run: |
+          node --input-type=module <<'JS'
+          import { Buffer } from 'node:buffer';
+          const repo = process.env.REPO;
+          const owner = repo.split('/')[0];
+          const site = 'https://www.matyldamost.cz/rezervace';
+          async function api(path, method = 'GET', body) {
+            const r = await fetch('https://api.github.com/repos/' + repo + path, {
+              method, headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN,
+                Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+              body: body === undefined ? undefined : JSON.stringify(body),
+              signal: AbortSignal.timeout(30000)
+            });
+            if (r.status === 404 && method === 'GET') return null;
+            if (!r.ok) throw new Error('GitHub API ' + r.status + ': ' + (await r.text()).slice(0, 400));
+            return r.status === 204 ? null : r.json();
+          }
+          async function notify(title, body) {
+            const issues = await api('/issues?state=all&per_page=100');
+            if (issues.some(i => i.title === title)) return;
+            const issue = await api('/issues', 'POST', {
+              title, body: '@' + owner + '\n\n' + body, assignees: [owner]
+            });
+            console.log('Upozornění: ' + issue.html_url);
+          }
+          const saved = await api('/contents/status.json');
+          const state = saved ? JSON.parse(Buffer.from(saved.content, 'base64').toString('utf8')) : {};
+          const now = new Date().toISOString();
+          const day = now.slice(0, 10);
+          let dirty = false;
+          if (process.env.TEST_NOTIFICATION === 'true') {
+            await notify('[TEST] Hlídání Matyldy je nastavené',
+              'Toto je pouze zkouška upozornění. Neznamená spuštění rezervací.\n\nKontrola poběží každých 15 minut v cloudu, i při vypnutém počítači. Odkaz: ' + site + '\n\nPokud tuto zprávu vidíte také v e-mailu nebo mobilní aplikaci GitHub, doručování upozornění funguje.');
+          }
+          try {
+            let page;
+            let lastError;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              try {
+                const r = await fetch(site, {
+                  headers: { 'User-Agent': 'MatyldaReservationMonitor/1.0 (+https://github.com/' + repo + ')', 'Cache-Control': 'no-cache' },
+                  signal: AbortSignal.timeout(25000)
+                });
+                if (!r.ok) throw new Error('Web HTTP ' + r.status);
+                page = await r.text();
+                break;
+              } catch (e) {
+                lastError = e;
+                if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 3000));
+              }
+            }
+            if (!page) throw lastError;
+            const visible = page.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!/matylda/i.test(visible) || !/rezerv|booking|reservation/i.test(visible)) throw new Error('Stránka nemá očekávaný obsah; možná blokace nebo chyba webu.');
+            const offline = /(?:rezervace|booking|reservations?)\s*(?:&nbsp;\s*)?offline|rezervace jsou mimo sez[oó]nu pozastaveny|reservations are currently suspended/i.test(visible);
+            const status = offline ? 'offline' : 'changed-check-booking';
+            if (!offline && !state.alerted) {
+              await notify('Matylda: rezervace se změnily – zkontrolujte termíny',
+                'Ze stránky zmizelo oznámení o pozastavených rezervacích. Rezervace mohou být otevřené — zkontrolujte dostupné termíny co nejdříve:\n\n' + site + '\n\nZjištěno: ' + now + '\n\nAutomat sleduje dostupný obsah stránky. Odeslání rezervace ani dostupnost konkrétního termínu nepotvrzuje.\n\nNáhled stránky: ' + visible.slice(0, 1000));
+              state.alerted = true;
+              dirty = true;
+            }
+            if (state.status !== status || state.consecutive_errors) dirty = true;
+            state.status = status;
+            state.consecutive_errors = 0;
+            state.last_success = now;
+            state.last_error = null;
+            console.log('Výsledek: ' + status + ' v ' + now);
+          } catch (e) {
+            state.consecutive_errors = (state.consecutive_errors || 0) + 1;
+            state.last_error = String(e.message).slice(0, 400);
+            state.status = 'error';
+            dirty = true;
+            console.error(state.last_error);
+            if (state.consecutive_errors >= 3) await notify('Matylda: hlídání vyžaduje kontrolu (' + day + ')',
+              'Tři po sobě jdoucí kontroly selhaly. Stav rezervací není znám.\n\n' + site + '\n\nChyba: ' + state.last_error);
+          }
+          if (dirty || state.saved_day !== day) {
+            state.saved_day = day;
+            state.last_check = now;
+            await api('/contents/status.json', 'PUT', {
+              message: 'Záznam kontroly Matyldy ' + now,
+              content: Buffer.from(JSON.stringify(state, null, 2) + '\n').toString('base64'),
+              ...(saved ? { sha: saved.sha } : {})
+            });
+          }
+          if (state.status === 'error') process.exitCode = 1;
+          JS
