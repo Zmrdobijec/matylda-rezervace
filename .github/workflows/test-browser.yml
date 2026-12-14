@@ -1,0 +1,38 @@
+name: Test bezneho Chrome
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Připravit Chrome a grafické prostředí
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chrome
+      - name: Ověřit přístup bez úprav ochrany webu
+        run: |
+          xvfb-run -a node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          const browser = await chromium.launch({ channel: 'chrome', headless: false });
+          try {
+            const tab = await browser.newPage();
+            await tab.goto('https://www.matyldamost.cz/rezervace', { waitUntil: 'domcontentloaded', timeout: 45000 });
+            for (let attempt = 0; attempt < 12; attempt++) {
+              const text = (await tab.locator('body').innerText()).replace(/\s+/g, ' ').trim();
+              console.log('URL: ' + tab.url() + '\nObsah: ' + text.slice(0, 1800));
+              if (/Ověření bylo odmítnuto|Prohlížeč neprošel|Access denied/i.test(text)) throw new Error('Běžný grafický Chrome byl webem odmítnut.');
+              if (/matylda/i.test(text) && /rezerv|booking|reservation/i.test(text) && !/Bezpečnostní ověření|Ověřujeme váš prohlížeč/i.test(text)) {
+                console.log('SUCCESS: Skutečná rezervační stránka je přístupná.');
+                process.exitCode = 0;
+                break;
+              }
+              if (attempt === 11) throw new Error('Rezervační stránka se nenačetla.');
+              await tab.waitForTimeout(5000);
+            }
+          } finally {
+            await browser.close();
+          }
+          JS
