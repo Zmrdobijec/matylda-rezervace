@@ -1,5 +1,7 @@
 # Hlídání rezervací kempu Matylda
 
+> **Stav 14. 12. 2026: VYPNUTO — monitoring není funkční.** Web vrací bezpečnostní ověření, které odmítá automatický prohlížeč. Test prostého HTTP načtení i test Chromia na GitHubu selhaly. Workflow je ručně vypnuté, aby neposílalo opakované chybové e-maily. Testovací Issue č. 1 vzniklo úspěšně; to potvrzuje jen vytvoření upozornění na GitHubu, nikoli doručení do e-mailové schránky ani funkčnost sledování rezervací. Níže je popis připravené konfigurace. Před opětovným zapnutím je nutné vyřešit povolený přístup ke stránce a úspěšně ověřit kontrolu.
+
 Kontrolovaná stránka: https://www.matyldamost.cz/rezervace
 
 [![Kontrola](https://github.com/Zmrdobijec/matylda-rezervace/actions/workflows/matylda.yml/badge.svg)](https://github.com/Zmrdobijec/matylda-rezervace/actions/workflows/matylda.yml)
